@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>For Wanda</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Plus+Jakarta+Sans:wght@400;500&display=swap" rel="stylesheet">
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #06070c;
+      color: #f4f2eb;
+      font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+      min-height: 100vh;
+      overflow: hidden;
+    }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    .overlay {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-start;
+      align-items: center;
+      padding: clamp(36px, 8vh, 84px) 22px 0;
+      text-align: center;
+    }
+    .eyebrow {
+      font-size: clamp(10px, 2.5vw, 12px);
+      letter-spacing: 0.28em;
+      text-transform: uppercase;
+      color: rgba(244, 242, 235, 0.72);
+      margin-bottom: 8px;
+    }
+    .quote {
+      max-width: 560px;
+      font-family: "Cormorant Garamond", Georgia, serif;
+      font-style: italic;
+      font-weight: 500;
+      font-size: clamp(22px, 5.6vw, 35px);
+      line-height: 1.24;
+      color: #f8f5ee;
+      padding: 16px 22px;
+      border-radius: 22px;
+      background: radial-gradient(circle, rgba(6, 7, 12, 0.62) 0%, rgba(6, 7, 12, 0) 76%);
+      text-shadow: 0 2px 20px rgba(0, 0, 0, 0.9);
+      opacity: 0;
+      transform: translateY(-8px);
+      transition: opacity 1.6s ease, transform 1.6s ease;
+    }
+    .quote.show { opacity: 1; transform: translateY(0); }
+    .sub {
+      margin-top: 10px;
+      font-family: "Plus Jakarta Sans", system-ui, sans-serif;
+      font-style: normal;
+      font-size: clamp(10px, 2.5vw, 12px);
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: rgba(244, 242, 235, 0.66);
+    }
+    .controls {
+      position: fixed;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 7px;
+      z-index: 2;
+      flex-wrap: nowrap;
+    }
+    button {
+      background: rgba(255, 255, 255, 0.12);
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      backdrop-filter: blur(8px);
+      padding: 8px 12px;
+      border-radius: 999px;
+      font-family: "Plus Jakarta Sans", system-ui, sans-serif;
+      font-size: 11.5px;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <audio id="bgmFallback" src="./musik.mp3" loop preload="metadata"></audio>
+
+  <div class="overlay">
+    <div id="quote" class="quote">
+      <div class="eyebrow">For Wanda</div>
+      Seperti dandelion, semoga kamu selalu tumbuh kuat di mana pun angin membawamu jatuh.
+      <div class="sub">Sentuh layar untuk mengirim hembusan benih baru</div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <button id="musicBtn">Putar Lagu</button>
+    <button id="gustBtn">Angin</button>
+    <button id="resetBtn">Ulang</button>
+    <button id="moodBtn">Senja</button>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("c");
+    const ctx = canvas.getContext("2d");
+    const quote = document.getElementById("quote");
+    const bgmFallback = document.getElementById("bgmFallback");
+    const musicBtn = document.getElementById("musicBtn");
+
+    let w, h, dpr, golden = false, gustBoost = 0, startTime = performance.now();
+    const seeds = [];
+    const sprouted = [];
+
+    const AUDIO_SRC = "./musik.mp3";
+    let audioCtx = null, decodedBuffer = null, trimStartSec = 0, activeSource = null, isPlaying = false, loadingBuffer = false;
+
+    function findFirstInstrumentTime(buffer, threshold = 0.035) {
+      const ch0 = buffer.getChannelData(0);
+      const sr = buffer.sampleRate;
+      const win = Math.max(1, Math.floor(sr * 0.04));
+      for (let i = 0; i < ch0.length - win; i += win) {
+        let sum = 0;
+        for (let j = 0; j < win; j++) sum += ch0[i + j] * ch0[i + j];
+        if (Math.sqrt(sum / win) >= threshold) return Math.max(0, i / sr - 0.05);
+      }
+      return 0;
+    }
+
+    async function ensureDecodedAudio() {
+      if (decodedBuffer || loadingBuffer) return decodedBuffer;
+      loadingBuffer = true;
+      try {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (!audioCtx) audioCtx = new AudioContextClass();
+        const res = await fetch(AUDIO_SRC);
+        if (!res.ok) throw new Error("Audio not found");
+        const arr = await res.arrayBuffer();
+        decodedBuffer = await audioCtx.decodeAudioData(arr);
+        trimStartSec = findFirstInstrumentTime(decodedBuffer);
+        return decodedBuffer;
+      } catch (_) {
+        return null;
+      } finally {
+        loadingBuffer = false;
+      }
+    }
+
+    function stopAudio() {
+      if (activeSource) {
+        try { activeSource.stop(); } catch (_) {}
+        activeSource.disconnect();
+        activeSource = null;
+      }
+      bgmFallback.pause();
+      isPlaying = false;
+      musicBtn.textContent = "Putar Lagu";
+    }
+
+    async function startAudioFromInstrument() {
+      const buf = await ensureDecodedAudio();
+      if (buf && audioCtx) {
+        if (audioCtx.state === "suspended") await audioCtx.resume();
+        if (activeSource) {
+          try { activeSource.stop(); } catch (_) {}
+          activeSource.disconnect();
+        }
+        const src = audioCtx.createBufferSource();
+        src.buffer = buf;
+        src.loop = true;
+        src.loopStart = trimStartSec;
+        src.loopEnd = buf.duration;
+        src.connect(audioCtx.destination);
+        src.start(0, trimStartSec);
+        activeSource = src;
+        isPlaying = true;
+        musicBtn.textContent = "Jeda Lagu";
+        return;
+      }
+      try {
+        await bgmFallback.play();
+        isPlaying = true;
+        musicBtn.textContent = "Jeda Lagu";
+      } catch (_) {
+        musicBtn.textContent = "Putar Lagu";
+      }
+    }
+
+    musicBtn.onclick = () => (isPlaying ? stopAudio() : startAudioFromInstrument());
+
+    function resize() {
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      w = canvas.width = innerWidth * dpr;
+      h = canvas.height = innerHeight * dpr;
+    }
+    addEventListener("resize", resize);
+    resize();
+
+    function spawnSeed(fromHead = true, xPos = null, yPos = null) {
+      const unit = Math.min(w, h);
+      const headX = w * 0.5, headY = h * 0.45;
+      const angle = Math.random() * Math.PI * 2;
+      const dist = fromHead ? Math.random() * unit * 0.08 : 0;
+      seeds.push({
+        x: xPos ?? (fromHead ? headX + Math.cos(angle) * dist : Math.random() * w),
+        y: yPos ?? (fromHead ? headY + Math.sin(angle) * dist : -20),
+        vx: (0.35 + Math.random() * 0.7) * dpr,
+        vy: (-0.15 + Math.random() * 0.45) * dpr,
+        size: (7 + Math.random() * 7) * dpr,
+        phase: Math.random() * Math.PI * 2,
+        rot: (Math.random() - 0.5) * 0.6
+      });
+    }
+
+    function seedBurst(count = 28) {
+      for (let i = 0; i < count; i++) spawnSeed(true);
+    }
+    seedBurst(34);
+
+    function drawSeed(s, t) {
+      const color = golden ? "rgba(255, 224, 163, 0.92)" : "rgba(248, 249, 252, 0.92)";
+      const glow = golden ? "rgba(245, 185, 95, 0.35)" : "rgba(215, 232, 255, 0.25)";
+      ctx.save();
+      ctx.translate(s.x, s.y);
+      ctx.rotate(s.rot + Math.sin(t * 2 + s.phase) * 0.2);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(1, dpr * 0.9);
+      ctx.beginPath();
+      ctx.moveTo(0, s.size * 0.45);
+      ctx.lineTo(0, -s.size * 0.35);
+      ctx.stroke();
+      for (let i = 0; i < 11; i++) {
+        const a = -Math.PI * 0.85 + (i / 10) * Math.PI * 0.7;
+        ctx.beginPath();
+        ctx.moveTo(0, -s.size * 0.35);
+        ctx.lineTo(Math.cos(a) * s.size * 0.65, -s.size * 0.35 + Math.sin(a) * s.size * 0.55);
+        ctx.stroke();
+      }
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, s.size * 0.45, s.size * 0.32, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawMainDandelion(t) {
+      const unit = Math.min(w, h), cx = w * 0.5, headY = h * 0.45, groundY = h * 0.88;
+      const grow = Math.min(1, (performance.now() - startTime) / 1400);
+      ctx.strokeStyle = golden ? "#8f7a44" : "#6c8762";
+      ctx.lineWidth = Math.max(2, unit * 0.009);
+      ctx.beginPath();
+      ctx.moveTo(cx, groundY);
+      ctx.quadraticCurveTo(cx + Math.sin(t * 1.1) * unit * 0.02, (groundY + headY) * 0.5, cx, headY);
+      ctx.stroke();
+
+      const radius = unit * 0.105 * grow;
+      for (let i = 0; i < 42; i++) {
+        const ang = (i / 42) * Math.PI * 2 + Math.sin(t * 0.6) * 0.03;
+        const len = radius * (0.85 + (i % 3) * 0.08);
+        const ex = cx + Math.cos(ang) * len, ey = headY + Math.sin(ang) * len;
+        ctx.strokeStyle = golden ? "rgba(255,221,158,0.65)" : "rgba(242,245,250,0.68)";
+        ctx.lineWidth = Math.max(1, dpr * 0.9);
+        ctx.beginPath();
+        ctx.moveTo(cx, headY);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+        ctx.fillStyle = golden ? "#ffe3a8" : "#ffffff";
+        ctx.beginPath();
+        ctx.arc(ex, ey, Math.max(1.5, dpr * 1.5), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = golden ? "#d49b35" : "#cfd8c3";
+      ctx.beginPath();
+      ctx.arc(cx, headY, unit * 0.018 * grow, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function drawSproutedFlowers(t) {
+      const groundY = h * 0.88;
+      for (const f of sprouted) {
+        f.age = Math.min(1, f.age + 0.012);
+        const stemH = f.maxH * f.age, topY = groundY - stemH;
+        ctx.strokeStyle = golden ? "#9a8246" : "#6f9165";
+        ctx.lineWidth = Math.max(1.5, dpr * 1.4);
+        ctx.beginPath();
+        ctx.moveTo(f.x, groundY);
+        ctx.quadraticCurveTo(f.x + Math.sin(t * 1.5 + f.x) * 6 * dpr, groundY - stemH * 0.5, f.x, topY);
+        ctx.stroke();
+        const r = f.r * f.age;
+        for (let i = 0; i < 12; i++) {
+          const a = (i / 12) * Math.PI * 2;
+          ctx.strokeStyle = golden ? "rgba(255,224,163,0.75)" : "rgba(255,255,255,0.8)";
+          ctx.lineWidth = Math.max(1, dpr * 0.8);
+          ctx.beginPath();
+          ctx.moveTo(f.x, topY);
+          ctx.lineTo(f.x + Math.cos(a) * r, topY + Math.sin(a) * r);
+          ctx.stroke();
+        }
+      }
+    }
+
+    function frame(now) {
+      const t = now / 1000;
+      if (now - startTime > 1200) quote.classList.add("show");
+      const bg = ctx.createLinearGradient(0, 0, 0, h);
+      if (golden) {
+        bg.addColorStop(0, "#19110a"); bg.addColorStop(0.65, "#2d1b0e"); bg.addColorStop(1, "#120c07");
+      } else {
+        bg.addColorStop(0, "#05070e"); bg.addColorStop(0.68, "#0e1526"); bg.addColorStop(1, "#091112");
+      }
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, w, h);
+
+      const groundY = h * 0.88;
+      ctx.fillStyle = golden ? "rgba(95, 68, 30, 0.25)" : "rgba(38, 66, 52, 0.28)";
+      ctx.fillRect(0, groundY, w, h - groundY);
+
+      drawSproutedFlowers(t);
+      drawMainDandelion(t);
+
+      gustBoost *= 0.96;
+      const wind = (0.55 + gustBoost) * dpr;
+      for (let i = seeds.length - 1; i >= 0; i--) {
+        const s = seeds[i];
+        s.x += (s.vx * 0.55 + wind + Math.sin(t * 1.8 + s.phase) * 0.35 * dpr);
+        s.y += (0.45 + Math.cos(t * 1.4 + s.phase) * 0.22) * dpr;
+        drawSeed(s, t);
+        if (s.y >= groundY - 2 * dpr) {
+          if (sprouted.length < 22 && Math.random() < 0.65) {
+            sprouted.push({
+              x: Math.max(24 * dpr, Math.min(w - 24 * dpr, s.x)),
+              maxH: (28 + Math.random() * 58) * dpr,
+              r: (8 + Math.random() * 10) * dpr,
+              age: 0.08
+            });
+          }
+          seeds.splice(i, 1);
+        } else if (s.x > w + 40 * dpr) {
+          s.x = -20 * dpr;
+        }
+      }
+      if (seeds.length < 26 && Math.random() < 0.35) spawnSeed(Math.random() < 0.65);
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+
+    let tappedOnce = false;
+    canvas.addEventListener("pointerdown", (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const px = (e.clientX - rect.left) * dpr, py = (e.clientY - rect.top) * dpr;
+      for (let i = 0; i < 10; i++) spawnSeed(false, px + (Math.random() - 0.5) * 40 * dpr, py);
+      gustBoost = 1.6;
+      if (!tappedOnce && !isPlaying) { tappedOnce = true; startAudioFromInstrument(); }
+    });
+
+    document.getElementById("gustBtn").onclick = () => { gustBoost = 2.8; seedBurst(18); };
+    document.getElementById("resetBtn").onclick = () => {
+      sprouted.length = 0; seeds.length = 0; quote.classList.remove("show");
+      startTime = performance.now(); seedBurst(34);
+    };
+    document.getElementById("moodBtn").onclick = (e) => {
+      golden = !golden; e.target.textContent = golden ? "Malam" : "Senja";
+    };
+  </script>
+</body>
+</html>
